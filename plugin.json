@@ -1,11 +1,16 @@
 {
-  "name": "Example Plugin",
-  "author": "John Doe",
-  "flags": ["debug", "_root"],
+  "name": "Docked n Loaded",
+  "author": "You",
+  "flags": [],
   "api_version": 1,
   "publish": {
-    "tags": ["template", "root"],
-    "description": "Decky example plugin.",
+    "tags": [
+      "egpu",
+      "docked",
+      "config",
+      "handheld"
+    ],
+    "description": "Docked n Loaded: per-game iGPU/eGPU config profiles, environment variables and backups for handhelds with an eGPU.",
     "image": "https://opengraph.githubassets.com/1/SteamDeckHomebrew/PluginLoader"
   }
 }
