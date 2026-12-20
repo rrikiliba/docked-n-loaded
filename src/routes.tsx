@@ -12,15 +12,13 @@ import { FileBody } from "./FileViewer";
 import { GameUninstallView } from "./GameUninstall";
 import { GlobalEnvPage, GpusPage, LogsPage, LudusaviPage, ScriptPage, UninstallPage } from "./GlobalView";
 import { FileContent, readFile } from "./backend";
-import { FILE_ROUTE, getPendingFile } from "./nav";
+import { FILE_ROUTE, GAME_ROUTE, SETTINGS_ROUTE, getPendingFile } from "./nav";
 import { PageBody, Wrap } from "./ui";
 import { useGame } from "./useGame";
 import { TITLE, withTimeout } from "./util";
 
 /** Route paths registered with Decky's routerHook. */
-export const SETTINGS_ROUTE = "/decky-plugin/settings";
-export const GAME_ROUTE = "/decky-plugin/game";
-export { FILE_ROUTE };
+export { SETTINGS_ROUTE, GAME_ROUTE, FILE_ROUTE };
 
 /** Full screen: settings that apply to every game. */
 function SettingsPage() {

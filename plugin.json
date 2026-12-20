@@ -1,6 +1,6 @@
 {
   "name": "Docked n Loaded",
-  "author": "You",
+  "author": "rrikiliba",
   "flags": [],
   "api_version": 1,
   "publish": {
@@ -11,6 +11,6 @@
       "handheld"
     ],
     "description": "Docked n Loaded: per-game iGPU/eGPU config profiles, environment variables and backups for handhelds with an eGPU.",
-    "image": "https://opengraph.githubassets.com/1/SteamDeckHomebrew/PluginLoader"
+    "image": "https://opengraph.githubassets.com/1/rrikiliba/docked-n-loaded"
   }
 }

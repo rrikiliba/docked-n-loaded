@@ -244,6 +244,7 @@ export function useGame(mode: HookMode = "menu") {
           if (!manualDirty.current) setManualPath(s2.game?.linux_path ?? "");
         }
       }
+      if (req !== detectReq.current) return;
       setDetection(d);
       const files = d.candidates.filter((c) => c.found && c.kind === "file");
       setPicked((prev) => (files.some((c) => c.path === prev) ? prev : files[0]?.path ?? null));

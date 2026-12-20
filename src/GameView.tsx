@@ -84,17 +84,17 @@ export function GameView({ s, openGamePage }: { s: GameCtx; openGamePage: () => 
               </Field>
             </Row>
             <Row>
-              <Field label="Config file" focusable onClick={() => s.openFile("config")}>
+              <Field label="Config file" focusable onClick={() => s.viewFileFullscreen("config")}>
                 {g ? CONFIG_TEXT[g.config_state] : "..."}
               </Field>
             </Row>
             <Row>
-              <Field label="iGPU profile" focusable onClick={() => s.openFile("igpu")}>
+              <Field label="iGPU profile" focusable onClick={() => s.viewFileFullscreen("igpu")}>
                 {g ? profileText(g.profiles.igpu) : "..."}
               </Field>
             </Row>
             <Row>
-              <Field label="eGPU profile" focusable onClick={() => s.openFile("egpu")}>
+              <Field label="eGPU profile" focusable onClick={() => s.viewFileFullscreen("egpu")}>
                 {g ? profileText(g.profiles.egpu) : "..."}
               </Field>
             </Row>

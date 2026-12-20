@@ -121,6 +121,7 @@ export type EnvScope = "global" | "game";
 export interface EnvData {
   global: Record<Mode, EnvMap>;
   game: Record<Mode, EnvMap> | null; // null if the game is not initialized
+  error?: string;
 }
 
 export const getEnv = callable<[appId: string], EnvData>("get_env");

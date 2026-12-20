@@ -44,7 +44,7 @@ CACHE_DIR = os.path.join(BASE_DIR, ".ludusavi")
 MANIFEST_FILE = os.path.join(CACHE_DIR, "manifest.yaml")
 INDEX_FILE = os.path.join(CACHE_DIR, "index.json")
 META_FILE = os.path.join(CACHE_DIR, "meta.json")
-MANIFEST_URL = "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml"
+MANIFEST_URL = "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/refs/heads/data/data/manifest.yaml"
 LOCAL_LUDUSAVI_MANIFESTS = [
     os.path.join(HOME, ".config", "ludusavi", "manifest.yaml"),
     os.path.join(HOME, ".var", "app", "com.github.mtkennerly.ludusavi", "config", "ludusavi", "manifest.yaml"),
@@ -837,7 +837,7 @@ def deepest_existing_dir(pattern):
     return current
 
 
-def do_detect(app_id):
+def do_detect(app_id, capped=True):
     out = {
         "manifest_ready": False, "in_manifest": False, "game_name": None,
         "prefix_found": False, "candidates": [], "auto_filled": None, "browse_start": None,
@@ -859,7 +859,8 @@ def do_detect(app_id):
     found, missing, seen = [], [], set()
     for f in entry["files"]:
         for mode in entry_modes(f):
-            for pattern in expand_template(f["path"], app_id, mode, compdata, libs, entry["install"]):
+            for pattern in expand_template(f["path"], app_id, mode, compdata, libs,
+                                           entry["install"] or [entry["name"]]):
                 matches = ci_glob(pattern)
                 if matches:
                     for m in matches:
@@ -887,7 +888,7 @@ def do_detect(app_id):
     )
     out["browse_start"] = ranked[0][2] if ranked else None
 
-    out["candidates"] = found[:10] + (missing[:5] if not found else [])
+    out["candidates"] = found[:10] + (missing[:5] if not found else []) if capped else found + (missing if not found else [])
     return out
 
 
@@ -1039,9 +1040,19 @@ def do_install_script():
 
 def load_global():
     data, err = load_json(GLOBAL_CONFIG_FILE)
+    if err == "missing":
+        return json.loads(json.dumps(DEFAULT_GLOBAL_CONFIG))
     if err:
-        data = json.loads(json.dumps(DEFAULT_GLOBAL_CONFIG))
+        raise RuntimeError(f"Cannot read global_settings.json ({err}); left untouched.")
     return data
+
+
+def egpu_identifiers(cfg):
+    """Non-empty string identifiers; malformed entries are ignored so they cannot match every GPU."""
+    raw = cfg.get("target_egpu_identifiers")
+    if not isinstance(raw, list):
+        return []
+    return [i.strip() for i in raw if isinstance(i, str) and i.strip()]
 
 
 def save_global(cfg):
@@ -1084,7 +1095,7 @@ def suggest_identifier(line, all_lines):
 
 def do_gpus():
     cfg = load_global()
-    idents = [str(i) for i in cfg.get("target_egpu_identifiers", [])]
+    idents = egpu_identifiers(cfg)
     names = cfg.get("egpu_names") if isinstance(cfg.get("egpu_names"), dict) else {}
     lines, err = lspci_gpus()
     gpus, matched, matched_label = [], None, None
@@ -1109,7 +1120,7 @@ def do_set_egpu(line, enable):
     if line not in lines:
         return {"ok": False, "message": err or "That GPU is no longer detected. Refresh and try again."}
     cfg = load_global()
-    idents = [str(i) for i in cfg.get("target_egpu_identifiers", [])]
+    idents = egpu_identifiers(cfg)
     if enable:
         if idents == DEFAULT_GLOBAL_CONFIG["target_egpu_identifiers"]:
             idents = []  # still the untouched placeholder list
@@ -1142,7 +1153,7 @@ def do_set_egpu_name(line, name):
     if len(name) > 40:
         return {"ok": False, "message": "Use at most 40 characters."}
     cfg = load_global()
-    idents = [str(i) for i in cfg.get("target_egpu_identifiers", [])]
+    idents = egpu_identifiers(cfg)
     ident = next((i for i in idents if i.lower() in line.lower()), None)
     if ident is None:
         return {"ok": False, "message": "Mark this GPU as an eGPU first."}
@@ -1474,7 +1485,7 @@ def do_read_file(app_id, kind, path):
         label = ("eGPU" if mode == "egpu" else "iGPU") + " backup"
     elif kind == "path":
         # only files that Ludusavi detection points to for this game
-        allowed = {c["path"] for c in do_detect(app_id)["candidates"] if c["found"] and c["kind"] == "file"}
+        allowed = {c["path"] for c in do_detect(app_id, capped=False)["candidates"] if c["found"] and c["kind"] == "file"}
         if path not in allowed:
             return fail("That file is not one of the detected files.")
         target, label = path, "Detected file"
@@ -1827,6 +1838,14 @@ def parse_binary_kv(data):
             elif kind in (0x07, 0x0A):  # uint64 / int64
                 obj[key] = int.from_bytes(data[pos:pos + 8], "little")
                 pos += 8
+            elif kind == 0x05:  # UTF-16LE string
+                start = pos
+                while pos + 1 < len(data) and data[pos:pos + 2] != b"\x00\x00":
+                    pos += 2
+                if pos + 1 >= len(data):
+                    raise ValueError("unterminated wstring")
+                obj[key] = data[start:pos].decode("utf-16-le", errors="replace")
+                pos += 2
             else:
                 raise ValueError(f"unknown value type {kind}")
         return obj
@@ -1968,7 +1987,11 @@ class Plugin:
             return {"ok": False, "message": f"Could not read the file: {e}"}
 
     async def get_logs(self) -> dict:
-        return do_logs()
+        try:
+            return do_logs()
+        except Exception as e:
+            decky.logger.exception("get_logs failed")
+            return {"script": [], "plugin": [f"Could not read logs: {e}"]}
 
     async def remove_game(self, app_id: str) -> dict:
         try:
@@ -2006,7 +2029,12 @@ class Plugin:
             return {"ok": False, "message": f"Install failed: {e}"}
 
     async def get_gpus(self) -> dict:
-        return await asyncio.get_running_loop().run_in_executor(None, do_gpus)
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, do_gpus)
+        except Exception as e:
+            decky.logger.exception("get_gpus failed")
+            return {"gpus": [], "identifiers": [], "docked": False,
+                    "matched": None, "matched_label": None, "error": str(e)}
 
     async def set_egpu(self, line: str, enable: bool) -> dict:
         try:
@@ -2023,7 +2051,11 @@ class Plugin:
             return {"ok": False, "message": f"Could not save the name: {e}"}
 
     async def list_external_games(self) -> list:
-        return do_list_external()
+        try:
+            return do_list_external()
+        except Exception:
+            decky.logger.exception("list_external_games failed")
+            return []
 
     async def add_external_game(self, app_id: str, name: str, keep_existing: bool) -> dict:
         try:
@@ -2047,7 +2079,11 @@ class Plugin:
             return []
 
     async def get_env(self, app_id: str) -> dict:
-        return do_get_env(app_id)
+        try:
+            return do_get_env(app_id)
+        except Exception as e:
+            decky.logger.exception("get_env failed")
+            return {"global": {m: {} for m in PROFILE_FILES}, "game": None, "error": str(e)}
 
     async def set_env_var(self, scope: str, mode: str, app_id: str, key: str, value: str) -> dict:
         try:

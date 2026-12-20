@@ -13,9 +13,10 @@ import subprocess
 import argparse
 import urllib.request
 import urllib.error
+import zlib
 
 # Bumped whenever this script changes. The Docked n Loaded Decky plugin reads this line.
-SCRIPT_VERSION = "2.3.0"
+SCRIPT_VERSION = "2.4.0"
 
 # Default base directory for all Docked n Loaded configurations.
 # Edit this variable to change the default location if you don't use --path.
@@ -217,7 +218,7 @@ def custom_egpu_name(global_config, gpu_line):
     names = global_config.get('egpu_names')
     if not isinstance(names, dict) or not gpu_line:
         return None
-    for target in global_config.get('target_egpu_identifiers', []):
+    for target in valid_egpu_identifiers(global_config.get('target_egpu_identifiers')):
         if target.lower() in gpu_line.lower():
             name = names.get(target)
             if isinstance(name, str) and name.strip():
@@ -254,9 +255,32 @@ def load_global_config():
 
     with open(GLOBAL_CONFIG_FILE, 'r', encoding='utf-8') as f:
         try:
-            return json.load(f)
+            data = json.load(f)
         except json.JSONDecodeError as e:
             fatal(f"Could not parse the global settings file:\n{GLOBAL_CONFIG_FILE}\n\n{e}")
+    if not isinstance(data, dict):
+        fatal(f"Could not parse the global settings file:\n{GLOBAL_CONFIG_FILE}\n\nNot a JSON object.")
+    return data
+
+
+def valid_egpu_identifiers(raw):
+    """Non-empty string identifiers; malformed entries are ignored so they cannot match every GPU."""
+    if not isinstance(raw, list):
+        return []
+    return [i.strip() for i in raw if isinstance(i, str) and i.strip()]
+
+
+def normalize_app_id(value):
+    """Returns a valid non-zero AppID string, or None."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if not text.isdigit():
+        return None
+    number = int(text)
+    if number <= 0 or number >= 2 ** 32:
+        return None
+    return str(number)
 
 
 def get_game_name(app_id):
@@ -283,6 +307,160 @@ def warn_name_lookup_failed(app_id, settings_file):
            level='warning')
 
 
+def steam_roots():
+    home = os.path.expanduser('~')
+    return [
+        os.path.join(home, '.local', 'share', 'Steam'),
+        os.path.join(home, '.steam', 'steam'),
+        os.path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam'),
+    ]
+
+
+def library_roots():
+    """Steam roots plus every library listed in their libraryfolders.vdf files."""
+    roots = []
+    for root in steam_roots():
+        if os.path.isdir(root):
+            roots.append(root)
+        vdf = os.path.join(root, 'steamapps', 'libraryfolders.vdf')
+        try:
+            with open(vdf, 'r', encoding='utf-8', errors='replace') as f:
+                roots.extend(re.findall(r'"path"\s+"([^"]+)"', f.read()))
+        except OSError:
+            pass
+    seen, unique = set(), []
+    for root in roots:
+        real = os.path.realpath(root)
+        if real not in seen:
+            seen.add(real)
+            unique.append(root)
+    return unique
+
+
+def parse_binary_kv(data):
+    """Minimal parser for Steam's binary KeyValues format (shortcuts.vdf). Keys are lower-cased."""
+    pos = 0
+
+    def read_str():
+        nonlocal pos
+        end = data.index(b'\x00', pos)
+        s = data[pos:end].decode('utf-8', errors='replace')
+        pos = end + 1
+        return s
+
+    def read_obj():
+        nonlocal pos
+        obj = {}
+        while pos < len(data):
+            kind = data[pos]
+            pos += 1
+            if kind == 0x08:
+                return obj
+            key = read_str().lower()
+            if kind == 0x00:
+                obj[key] = read_obj()
+            elif kind == 0x01:
+                obj[key] = read_str()
+            elif kind in (0x02, 0x03, 0x04, 0x06):
+                obj[key] = int.from_bytes(data[pos:pos + 4], 'little')
+                pos += 4
+            elif kind in (0x07, 0x0A):
+                obj[key] = int.from_bytes(data[pos:pos + 8], 'little')
+                pos += 8
+            elif kind == 0x05:
+                start = pos
+                while pos + 1 < len(data) and data[pos:pos + 2] != b'\x00\x00':
+                    pos += 2
+                if pos + 1 >= len(data):
+                    raise ValueError('unterminated wstring')
+                obj[key] = data[start:pos].decode('utf-16-le', errors='replace')
+                pos += 2
+            else:
+                raise ValueError(f'unknown value type {kind}')
+        return obj
+
+    return read_obj()
+
+
+def read_shortcuts(path):
+    """[(app id, name, exe)] of the shortcuts in one shortcuts.vdf."""
+    with open(path, 'rb') as f:
+        tree = parse_binary_kv(f.read())
+    out = []
+    shortcuts = tree.get('shortcuts')
+    if not isinstance(shortcuts, dict):
+        return out
+    for entry in shortcuts.values():
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get('appname') or entry.get('name')
+        if not name:
+            continue
+        exe = str(entry.get('exe') or '')
+        app_id = entry.get('appid')
+        if isinstance(app_id, int) and 0 < app_id < 2 ** 32:
+            app_id &= 0xFFFFFFFF
+        else:
+            app_id = (zlib.crc32((exe + str(name)).encode('utf-8')) & 0xFFFFFFFF) | 0x80000000
+        out.append((app_id, str(name), exe))
+    return out
+
+
+def shortcut_files():
+    files, seen = [], set()
+    for root in steam_roots():
+        userdata = os.path.join(root, 'userdata')
+        try:
+            users = sorted(os.listdir(userdata))
+        except OSError:
+            continue
+        for user in users:
+            path = os.path.join(userdata, user, 'config', 'shortcuts.vdf')
+            if os.path.isfile(path):
+                real = os.path.realpath(path)
+                if real not in seen:
+                    seen.add(real)
+                    files.append(path)
+    return files
+
+
+def shortcut_app_id_for_command(launch_command):
+    """Finds the non-Steam shortcut whose executable matches the launched command."""
+    if not launch_command:
+        return None
+    command = str(launch_command[0]).strip()
+    if len(command) >= 2 and command[0] == command[-1] and command[0] in '"\'':
+        command = command[1:-1]
+
+    def norm(path):
+        path = os.path.expanduser(os.path.expandvars(path))
+        return os.path.realpath(path) if os.path.exists(path) else os.path.normpath(path)
+
+    target = norm(command)
+    target_base = os.path.basename(command)
+    exact, by_base = set(), set()
+    for path in shortcut_files():
+        try:
+            entries = read_shortcuts(path)
+        except (OSError, ValueError, IndexError) as e:
+            logging.warning(f"Could not read {path}: {e}")
+            continue
+        for app_id, _name, exe in entries:
+            exe = exe.strip()
+            if len(exe) >= 2 and exe[0] == exe[-1] and exe[0] in '"\'':
+                exe = exe[1:-1]
+            if not exe:
+                continue
+            if norm(exe) == target:
+                exact.add(app_id)
+            elif os.path.basename(exe) == target_base:
+                by_base.add(app_id)
+    candidates = exact or by_base
+    if len(candidates) == 1:
+        return str(next(iter(candidates)))
+    return None
+
+
 def get_compdata_path(app_id):
     """
     Finds the Proton prefix root (compatdata/<AppID>).
@@ -296,13 +474,7 @@ def get_compdata_path(app_id):
     if platform.system() != "Linux":
         return None
 
-    home = os.path.expanduser('~')
-    candidates = [
-        os.path.join(home, '.local', 'share', 'Steam'),
-        os.path.join(home, '.steam', 'steam'),
-        os.path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam'),
-    ]
-    for root in candidates:
+    for root in library_roots():
         path = os.path.join(root, 'steamapps', 'compatdata', str(app_id))
         if os.path.isdir(path):
             return path
@@ -454,7 +626,7 @@ def update_links(game_dir, game_settings, app_id, compdata):
     if compdata:
         if not ensure_symlink(os.path.join(game_dir, 'compdata'), compdata):
             problems.append("Could not create the 'compdata' shortcut in the game folder.")
-    elif platform.system() == "Linux":
+    elif platform.system() == "Linux" and not resolve_target_file(game_settings):
         problems.append("Proton prefix (compatdata) not found: STEAM_COMPAT_DATA_PATH is not set, "
                         "so there is no compdata shortcut and linux_path could not be prefilled.")
 
@@ -554,7 +726,7 @@ def is_egpu_active(target_identifiers):
         return False, None
 
     for gpu in active_gpus:
-        for target in target_identifiers:
+        for target in valid_egpu_identifiers(target_identifiers):
             if target.lower() in gpu.lower():
                 logging.info(f"Matched eGPU target '{target}' in detected device '{gpu}'.")
                 return True, gpu
@@ -751,6 +923,7 @@ def main():
     )
     parser.add_argument("--version", action="version", version=f"docked-n-loaded {SCRIPT_VERSION}")
     parser.add_argument("--path", help="Absolute path to a custom config folder. Overrides default AppID folder.")
+    parser.add_argument("--app-id", help="Steam AppID of the game (defaults to SteamAppId / SteamGameId or shortcuts.vdf).")
     parser.add_argument("--dry-run", action="store_true", help="Simulate process without copying files or launching the game.")
     save_group = parser.add_mutually_exclusive_group()
     save_group.add_argument("--save-egpu", action="store_true",
@@ -766,12 +939,29 @@ def main():
     dry_run = args.dry_run
     DIALOGS['dry_run'] = dry_run
 
-    # 1. Capture AppID from Steam environment
-    app_id = os.environ.get('SteamAppId')
-    if not app_id:
-        fatal("SteamAppId environment variable not found.\n\n"
-              "Run this as a Steam launch wrapper, or test with:\n"
-              "SteamAppId=<id> python docked-n-loaded.py --dry-run")
+    # 1. Resolve the AppID: explicit flag/env, Steam's env vars, prefix folder name, or shortcuts.vdf
+    explicit = args.app_id if args.app_id is not None else os.environ.get('DOCKED_APP_ID')
+    if explicit not in (None, ""):
+        app_id = normalize_app_id(explicit)
+        if not app_id:
+            fatal(f"Invalid AppID: {explicit}\n\nExpected a positive number up to 4294967295.")
+    else:
+        app_id = None
+        for env_name in ('SteamAppId', 'SteamGameId'):
+            app_id = normalize_app_id(os.environ.get(env_name))
+            if app_id:
+                break
+        if not app_id:
+            env_path = os.environ.get('STEAM_COMPAT_DATA_PATH')
+            if env_path:
+                app_id = normalize_app_id(os.path.basename(os.path.normpath(env_path)))
+        if not app_id:
+            app_id = shortcut_app_id_for_command(launch_command)
+        if not app_id:
+            fatal("Could not determine the game's AppID.\n\n"
+                  "Run this as a Steam launch wrapper, or pass --app-id <id> "
+                  "(or set DOCKED_APP_ID=<id>) when testing from a terminal:\n"
+                  "python docked-n-loaded.py --app-id <id> --dry-run")
 
     if dry_run:
         # Output logs directly to the console during a dry run so the user can read them in the terminal
@@ -816,7 +1006,7 @@ def main():
         return
 
     # 3b. Normal mode: detect hardware, swap the files and prepare the environment
-    identifiers = global_config.get("target_egpu_identifiers", [])
+    identifiers = valid_egpu_identifiers(global_config.get("target_egpu_identifiers"))
     if dry_run:
         logging.info(f"Loaded Target eGPU Identifiers: {identifiers}")
 

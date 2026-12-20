@@ -25,7 +25,9 @@ export function EnvEditor({ scope, appId, title }: Props) {
 
   const load = useCallback(async () => {
     try {
-      setEnv(await withTimeout(getEnv(appIdStr)));
+      const data = await withTimeout(getEnv(appIdStr));
+      if (data.error) toast(`Backend error: ${data.error}`);
+      setEnv(data);
     } catch (e) {
       toast(`Backend error: ${e}`);
     }
@@ -55,8 +57,8 @@ export function EnvEditor({ scope, appId, title }: Props) {
     run(async () => {
       const idx = input.indexOf("=");
       const key = idx > 0 ? input.slice(0, idx).trim() : "";
-      const value = idx > 0 ? input.slice(idx + 1).trim() : "";
-      if (!key || !value) {
+      const value = idx > 0 ? input.slice(idx + 1) : "";
+      if (idx <= 0 || !key) {
         toast("Enter the variable as NAME=value");
         return;
       }

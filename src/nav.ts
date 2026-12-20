@@ -3,9 +3,9 @@ import { Navigation } from "@decky/ui";
 import type { FileKind } from "./backend";
 import { recentlyClosedModal } from "./util";
 
-export const SETTINGS_ROUTE = "/docked-n-loaded/settings";
-export const GAME_ROUTE = "/docked-n-loaded/game";
-export const FILE_ROUTE = "/docked-n-loaded/file";
+export const SETTINGS_ROUTE = "/decky-plugin/settings";
+export const GAME_ROUTE = "/decky-plugin/game";
+export const FILE_ROUTE = "/decky-plugin/file";
 
 export function openRoute(route: string) {
   if (recentlyClosedModal()) return; // a leftover press from a confirmation dialog
